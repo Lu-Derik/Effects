@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>专业版v5-精致尺寸轻快飘落 (Three.js)</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #111; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        #canvas-container {
+            box-shadow: 0 0 50px rgba(0,0,0,0.9); border: 1px solid rgba(255,255,255,0.1);
+            max-width: 95vw; max-height: 95vh;
+            display: flex; justify-content: center; align-items: center;
+            background: repeating-conic-gradient(#2a2a2a 0% 25%, #444 0% 50%) 50% / 30px 30px;
+        }
+        canvas { width: auto !important; height: auto !important; max-width: 100%; max-height: 100%; object-fit: contain; }
+        /* 控制面板样式保持不变 */
+        #controls-container {
+            position: absolute; bottom: 25px; left: 50%; transform: translateX(-50%); z-index: 100;
+            background: rgba(0,0,0,0.85); padding: 20px 30px; border-radius: 18px;
+            backdrop-filter: blur(15px); border: 1px solid rgba(255,215,0,0.25);
+            display: flex; flex-direction: column; gap: 15px; align-items: center;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.7);
+        }
+        .control-row { display: flex; gap: 15px; align-items: center; width: 100%; }
+        select, button {
+            padding: 12px 20px; font-family: "Microsoft YaHei", sans-serif; font-size: 15px; border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.15); background: rgba(255,255,255,0.1); color: #eee;
+            cursor: pointer; transition: all 0.3s ease; flex-grow: 1; text-align: center; font-weight: 500;
+        }
+        select:hover, button:hover:not(:disabled) { background: rgba(255,255,255,0.25); border-color: rgba(255,215,0,0.6); color: #fff; }
+        select:focus { outline: none; border-color: #FFD700; }
+        #startBtn { background: linear-gradient(135deg, #FFD700, #DAA520); border: none; color: #222; font-weight: 800; }
+        #stopBtn { background: linear-gradient(135deg, #ff5252, #d32f2f); border: none; font-weight: 800; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; filter: grayscale(0.8); }
+        #status { color: rgba(255,255,255,0.95); font-size: 16px; margin-bottom: 5px; font-weight: bold; text-align: center;}
+        .label { color: #FFD700; font-size: 13px; font-weight: 800; margin-bottom: 5px; display: block; text-transform: uppercase; letter-spacing: 1px;}
+        .alpha-hint { font-size: 12px; color: #bbb; margin-bottom: 10px; text-align: center; }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+
+    <div id="controls-container">
+        <div id="status">✨ 就绪，请选择分辨率 ✨</div>
+        <div class="alpha-hint">(背景棋盘格代表透明通道，录制时不包含)</div>
+        
+        <div class="control-row" style="flex-direction: column; align-items: flex-start;">
+            <label class="label">设置分辨率 (Resolution)</label>
+            <select id="resolutionSelect">
+                <option value="1920x1080" selected>📺 1080p 全高清 (16:9)</option>
+                <option value="3840x2160">🎞️ 4K 超高清 (16:9)</option>
+                <option value="1080x1920">📱 1080p 竖屏 (9:16)</option>
+                <option value="1080x1080">🟦 1080p 正方形 (1:1)</option>
+                <option value="2560x1440">💻 2K QHD (16:9)</option>
+                <option value="2048x858">🎬 2K 电影宽屏 (2.39:1)</option>
+            </select>
+        </div>
+
+        <div class="control-row">
+            <button id="startBtn">🎬 开始录制</button>
+            <button id="stopBtn" disabled>⏹ 停止并保存</button>
+        </div>
+    </div>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let currentWidth = 1920;
+        let currentHeight = 1080;
+        const frustumHeight = 180; 
+
+        // ===========================
+        // 1. 场景与相机
+        // ===========================
+        const scene = new THREE.Scene();
+        scene.background = null; 
+
+        const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 1000);
+        camera.position.z = 100; 
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ 
+            antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: "high-performance"
+        });
+        renderer.setPixelRatio(1); 
+        renderer.setSize(currentWidth, currentHeight);
+        renderer.setClearColor(0x000000, 0);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.2;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // ===========================
+        // 2. 均衡灯光系统
+        // ===========================
+        const ambientLight = new THREE.AmbientLight(0xffeebb, 1.0);
+        scene.add(ambientLight);
+        const mainLightRight = new THREE.DirectionalLight(0xffd700, 2.8);
+        mainLightRight.position.set(50, 50, 50);
+        scene.add(mainLightRight);
+        const mainLightLeft = new THREE.DirectionalLight(0xffeaa0, 2.8);
+        mainLightLeft.position.set(-50, 50, 20);
+        scene.add(mainLightLeft);
+        const topCenterLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        topCenterLight.position.set(0, 100, 0);
+        scene.add(topCenterLight);
+        const fillLight = new THREE.DirectionalLight(0xffffff, 1.0);
+        fillLight.position.set(0, -50, 20);
+        scene.add(fillLight);
+
+        // ===========================
+        // 3. 复杂基准花瓣几何体
+        // ===========================
+        const petalShape = new THREE.Shape();
+        petalShape.moveTo(0, -0.8);
+        petalShape.bezierCurveTo(-0.7, -0.5, -0.8, 0.1, -0.4, 0.7);
+        petalShape.bezierCurveTo(-0.1, 0.9, 0.1, 0.85, 0.4, 0.75);
+        petalShape.bezierCurveTo(0.8, 0.3, 0.6, -0.4, 0, -0.8);
+        const geometry = new THREE.ShapeGeometry(petalShape, 32);
+        const positions = geometry.attributes.position.array;
+        for(let i = 0; i < positions.length; i+=3) {
+            const x = positions[i];
+            const y = positions[i+1];
+            const wave = Math.sin(x * 3.0) * 0.1 + Math.cos(y * 2.5) * 0.08;
+            positions[i+2] = Math.pow(x * 1.2, 2) * 0.4 - Math.pow(y * 0.6, 2) * 0.2 + wave;
+        }
+        geometry.computeVertexNormals();
+        geometry.translate(0, 0.1, 0);
+        // 保持大尺寸基准
+        geometry.scale(1.6, 1.6, 1.6); 
+
+        const material = new THREE.MeshStandardMaterial({
+            color: 0xffcc22, emissive: 0x553311, metalness: 0.95, roughness: 0.15, side: THREE.DoubleSide
+        });
+
+        // ===========================
+        // 4. 花瓣系统 (核心修改：缩小尺寸，加快速度)
+        // ===========================
+        const petalCount = 250; 
+        const mesh = new THREE.InstancedMesh(geometry, material, petalCount);
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        scene.add(mesh);
+        const dummy = new THREE.Object3D();
+        const petalData = [];
+        const rangeY = frustumHeight * 1.4; 
+        const rangeX = frustumHeight * 2.2; 
+        const rangeZ = 120;
+
+        for (let i = 0; i < petalCount; i++) {
+            const initialX = (Math.random() - 0.5) * rangeX;
+            dummy.position.set(initialX, (Math.random() - 0.5) * rangeY, (Math.random() - 0.5) * rangeZ);
+            dummy.rotation.set(Math.random() * Math.PI*2, Math.random() * Math.PI*2, Math.random() * Math.PI*2);
+            
+            // 【核心修改点 1】大幅缩小花瓣平均尺寸
+            // 之前的范围大约是 2.5 - 4.0 倍
+            // 现在的范围大约是 1.5 - 2.5 倍
+            const baseSize = 1.5 + Math.random() * 1.0; 
+            
+            const stretchX = 0.6 + Math.random() * 0.8; 
+            const stretchY = 0.6 + Math.random() * 0.8; 
+            const curlZ = 0.5 + Math.random() * 1.5;    
+            dummy.scale.set(baseSize * stretchX, baseSize * stretchY, baseSize * curlZ);
+            dummy.updateMatrix();
+            mesh.setMatrixAt(i, dummy.matrix);
+
+            // 【核心修改点 2】加快飘落速度
+            // 之前的速度基准是 0.00005
+            // 现在的速度基准是 0.00015 (提高了3倍)
+            petalData.push({
+                speedY: 0.00015 + Math.random() * 0.0003, 
+                
+                baseRotX: (Math.random() - 0.5) * 0.001,
+                baseRotY: (Math.random() - 0.5) * 0.0015,
+                baseRotZ: (Math.random() - 0.5) * 0.0008,
+                flutterFreq: 0.05 + Math.random() * 0.1, 
+                flutterAmount: 1.5 + Math.random() * 3.0,
+                randomPhase: Math.random() * Math.PI * 2,
+                initialX: initialX, initialZ: dummy.position.z, 
+                driftOffset: Math.random() * Math.PI * 2,
+                driftSpeed: 0.02 + Math.random() * 0.04,
+                driftAmplitudeX: 6.0 + Math.random() * 10.0,
+                driftAmplitudeZ: 4.0 + Math.random() * 6.0
+            });
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+
+        // ===========================
+        // 5. 动画循环
+        // ===========================
+        let time = 0;
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.001; 
+            for (let i = 0; i < petalCount; i++) {
+                mesh.getMatrixAt(i, dummy.matrix);
+                dummy.matrix.decompose(dummy.position, dummy.quaternion, dummy.scale);
+                const data = petalData[i];
+                
+                dummy.position.y -= data.speedY;
+                const driftX = Math.sin(time * data.driftSpeed + data.driftOffset) * data.driftAmplitudeX;
+                const driftZ = Math.cos(time * data.driftSpeed * 0.7 + data.driftOffset) * data.driftAmplitudeZ + Math.sin(time*0.05)*1.5;
+                dummy.position.x = data.initialX + driftX;
+                dummy.position.z = data.initialZ + driftZ;
+                
+                const dynamicFlutter = Math.sin(time * data.flutterFreq + data.randomPhase);
+                const microFlutter = Math.cos(time * data.flutterFreq * 2.5 + data.randomPhase) * 0.3;
+                const currentRotSpeedModifier = 1 + (dynamicFlutter + microFlutter) * data.flutterAmount;
+
+                dummy.rotation.x += data.baseRotX * currentRotSpeedModifier;
+                dummy.rotation.y += data.baseRotY * currentRotSpeedModifier;
+                dummy.rotation.z += data.baseRotZ * (1 + dynamicFlutter * 0.5); 
+
+                if (dummy.position.y < -rangeY / 2) {
+                    dummy.position.y += rangeY;
+                    data.driftOffset += Math.PI * (1 + Math.random());
+                    data.randomPhase += Math.PI * Math.random();
+                }
+                dummy.updateMatrix();
+                mesh.setMatrixAt(i, dummy.matrix);
+            }
+            mesh.instanceMatrix.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        // ===========================
+        // 6. 分辨率控制逻辑
+        // ===========================
+        const resolutionSelect = document.getElementById('resolutionSelect');
+        const statusDiv = document.getElementById('status');
+        function updateResolution() {
+            const [w, h] = resolutionSelect.value.split('x').map(Number);
+            currentWidth = w; currentHeight = h;
+            const aspect = currentWidth / currentHeight;
+            camera.left = -frustumHeight * aspect / 2; camera.right = frustumHeight * aspect / 2;
+            camera.top = frustumHeight / 2; camera.bottom = -frustumHeight / 2;
+            camera.updateProjectionMatrix();
+            renderer.setSize(currentWidth, currentHeight);
+            if (!statusDiv.innerHTML.includes("正在录制")) {
+                 statusDiv.innerHTML = `✨ 就绪，分辨率: <span style='color:#FFD700'>${currentWidth} x ${currentHeight}</span> ✨`;
+            }
+        }
+        resolutionSelect.addEventListener('change', updateResolution);
+
+        // ===========================
+        // 7. 视频录制逻辑
+        // ===========================
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        let recorder; let recordedChunks = []; let startTime; let recordingTimer;
+
+        startBtn.addEventListener('click', () => {
+            const canvas = renderer.domElement;
+            resolutionSelect.disabled = true;
+            let options = { mimeType: 'video/webm; codecs=vp9', videoBitsPerSecond: 20000000 }; 
+            if (!MediaRecorder.isTypeSupported(options.mimeType)) options = { mimeType: 'video/webm' };
+
+            try {
+                const stream = canvas.captureStream(30);
+                recordedChunks = []; 
+                recorder = new MediaRecorder(stream, options);
+                recorder.ondataavailable = (e) => { if (e.data.size > 0) recordedChunks.push(e.data); };
+                recorder.onstop = downloadVideo;
+                recorder.start();
+                startBtn.disabled = true; stopBtn.disabled = false;
+                startTime = Date.now(); updateRecordingStatus(0);
+                recordingTimer = setInterval(()=> { updateRecordingStatus(Math.floor((Date.now() - startTime) / 1000)); }, 1000);
+            } catch (err) {
+                console.error("录制失败:", err);
+                statusDiv.innerHTML = "❌ <span style='color:#ff5252'>录制启动失败</span>";
+                resolutionSelect.disabled = false;
+            }
+        });
+
+        function updateRecordingStatus(elapsed) {
+            const minutes = Math.floor(elapsed / 60).toString().padStart(2, '0');
+            const seconds = (elapsed % 60).toString().padStart(2, '0');
+            statusDiv.innerHTML = `🔴 正在录制 <span style='color:#FFD700'>[${resolutionSelect.value}]</span> - <span style='font-family:monospace'>${minutes}:${seconds}</span>`;
+        }
+
+        stopBtn.addEventListener('click', () => {
+            if (recorder && recorder.state === "recording") {
+                recorder.stop(); clearInterval(recordingTimer);
+                statusDiv.innerHTML = "⏳ <span style='color:#FFD700'>正在处理并保存视频...</span>";
+                stopBtn.disabled = true; stopBtn.textContent = "处理中...";
+            }
+        });
+
+        function downloadVideo() {
+            const blob = new Blob(recordedChunks, { type: 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url;
+            const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const res = resolutionSelect.value;
+            a.download = `gold_petals_REFINED_${res}_${timestamp}.webm`;
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            startBtn.disabled = false; stopBtn.textContent = "⏹ 停止并保存";
+            resolutionSelect.disabled = false;
+            statusDiv.innerHTML = "✅ <span style='color:#4CAF50'>视频已保存。</span>";
+        }
+
+        // ===========================
+        // 8. 启动
+        // ===========================
+        updateResolution(); 
+        for(let i=0; i<800; i++) animate(); 
+        animate();
+    </script>
+</body>
+</html>
